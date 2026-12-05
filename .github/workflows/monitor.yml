@@ -18,6 +18,7 @@ on:
 # 需要写权限, 用于把 notified_dates.json (去重状态) 提交回仓库, 保证跨次运行不重复通知
 permissions:
   contents: write
+  actions: write # 上一轮结束时用 GITHUB_TOKEN 触发下一轮
 
 # 同一时刻只允许一个检查任务; 正在跑的不取消, 避免漏检
 concurrency:
@@ -30,6 +31,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout 仓库
+        id: checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
@@ -56,7 +58,8 @@ jobs:
       - name: 安装 Chromium
         run: python -m playwright install chromium --with-deps
 
-      - name: 执行一次开票检查
+      - name: 执行开票检查
+        timeout-minutes: 53
         env:
           # token 通过 GitHub Secrets 注入, 仓库内无明文
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
@@ -73,7 +76,8 @@ jobs:
 
       # 命中后 notify 状态会更新, 提交回仓库供下次运行读取 (防止重复打扰)
       - name: 持久化去重状态
-        if: always()
+        id: persist
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -84,3 +88,24 @@ jobs:
           else
             echo "状态无变化, 无需提交"
           fi
+
+      - name: 排队下一轮云端监控
+        if: ${{ !cancelled() && steps.persist.outcome == 'success' && github.ref == 'refs/heads/main' && inputs.mode != 'once' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TZ: Asia/Shanghai
+        run: |
+          now=$(date +%s)
+          start=$(date -d '2026-12-06 17:00' +%s)
+          end=$(date -d '2026-12-07 01:00' +%s)
+          if (( now < start || now >= end )); then
+            echo "已超出接力窗口"
+            exit 0
+          fi
+          if jq -e 'any(.[]; test("^2026-12-19@.*:onsale$"))' notified_dates.json >/dev/null; then
+            echo "目标下午场已通知，结束接力"
+            exit 0
+          fi
+          gh workflow run monitor.yml --ref main -f mode=fast
+          echo "已请求下一轮；当前任务结束后开始排队执行"
