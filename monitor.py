@@ -782,7 +782,7 @@ class TaopiaopiaoMonitor:
                     "price": v.get("tradePrice", ""),     # 分
                     "ori_price": v.get("cinemaPrice", ""),  # 分
                     "version": v.get("showVersion", ""),
-                    "sell_flag": v.get("sellFlag", "0"),
+                    "sell_flag": v.get("sellFlag", v.get("sell_flag")),
                 }
             )
         return shows
@@ -921,7 +921,7 @@ def format_notification(result: dict) -> str:
         wd = ""
 
     hit_watch = _match_watch_times(shows)
-    on_sale_shows = [s for s in shows if str(s.get("sell_flag", "0")) == "0"]
+    on_sale_shows = [s for s in shows if str(s.get("sell_flag")) == "0"]
     on_sale_times = [(s.get("time") or "").strip() for s in on_sale_shows]
     hit_on_sale = [t for t in hit_watch if t in on_sale_times]
 
@@ -947,7 +947,7 @@ def format_notification(result: dict) -> str:
         hall = s.get("hall", "")
         price = _fmt_price(s.get("price", ""))
         ver = s.get("version", "")
-        is_on_sale = str(s.get("sell_flag", "0")) == "0"
+        is_on_sale = str(s.get("sell_flag")) == "0"
         sell = "  ✅可购票" if is_on_sale else "  ⏳待开售"
         if s.get("price") and is_on_sale:
             try:
@@ -1059,13 +1059,12 @@ def run_monitor(once: bool = False, interval: int = CHECK_INTERVAL,
                 if status == "found":
                     shows = result.get("shows", [])
                     # 把场次分成两类: 已开售(sellFlag=0) / 已排片待开售
-                    on_sale = [s for s in shows if str(s.get("sell_flag", "0")) == "0"]
+                    on_sale = [s for s in shows if str(s.get("sell_flag")) == "0"]
                     on_sale_times = [(s.get("time") or "").strip() for s in on_sale]
                     # 目标场次是否已开售
-                    hit_on_sale = [t for t in WATCH_TIMES if t in on_sale_times]
+                    hit_on_sale = _match_watch_times(on_sale)
                     # 目标场次是否存在(不论是否可售)
-                    all_times = [(s.get("time") or "").strip() for s in shows]
-                    hit_scheduled = [t for t in WATCH_TIMES if t in all_times]
+                    hit_scheduled = _match_watch_times(shows)
 
                     # 去重键区分状态: 开票(onsale) / 排片待售(scheduled)
                     if hit_on_sale:
@@ -1100,8 +1099,8 @@ def run_monitor(once: bool = False, interval: int = CHECK_INTERVAL,
                             notified.update(keys)
                             save_notified(sorted(notified))
                             logger.info(f"已记录通知状态: {keys}")
-                            # 密集模式: 目标已推送成功, 立即结束(票已到手/任务完成)
-                            if fast and (hit_on_sale or hit_scheduled):
+                            # 密集模式在目标场次已开售且推送成功后退出。
+                            if fast and hit_on_sale:
                                 logger.info("⚡ 密集模式: 目标场次已通知, 本轮任务完成, 退出")
                                 break
                         else:
