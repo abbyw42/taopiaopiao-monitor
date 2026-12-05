@@ -1,12 +1,22 @@
-name: 淘票票开票监控（云端）
+name: 淘票票开票监控（云端·密集）
 
 # 触发方式:
-#   1. schedule: 每 5 分钟自动检查一次 (GitHub Actions cron 使用 UTC, */5 表示每5分钟)
-#   2. workflow_dispatch: 在 Actions 页面手动点 "Run workflow" 立即测试一次
+#   1. schedule: 每小时触发一次 (避开整点拥堵); 每次 job 内部密集循环 ~55 分钟,
+#      每 30 秒查一轮 —— 等效全天 30 秒粒度, 且不依赖 GitHub 5 分钟 cron 的准时性
+#   2. workflow_dispatch: 手动触发, 可选快速/密集模式
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '17 * * * *'   # 每小时第17分钟, 避开整点高峰(GitHub cron 用 UTC)
   workflow_dispatch:
+    inputs:
+      mode:
+        description: '运行模式'
+        required: false
+        default: 'fast'
+        type: choice
+        options:
+          - fast
+          - once
 
 # 需要写权限, 用于把 notified_dates.json (去重状态) 提交回仓库, 保证跨次运行不重复通知
 permissions:
@@ -20,7 +30,7 @@ concurrency:
 jobs:
   monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 60
     steps:
       - name: Checkout 仓库
         uses: actions/checkout@v4
@@ -52,10 +62,19 @@ jobs:
           # token 通过 GitHub Secrets 注入, 仓库内无明文
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           TZ: Asia/Shanghai
-        run: python monitor.py --once
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          if [ "$MODE" = "once" ]; then
+            echo "运行模式: 单次检查"
+            python monitor.py --once
+          else
+            echo "运行模式: 密集监控 (每30秒一轮, 最多80轮≈50分钟, 命中即退出)"
+            python monitor.py --fast --fast-rounds 80
+          fi
 
       # 命中后 notify 状态会更新, 提交回仓库供下次运行读取 (防止重复打扰)
       - name: 持久化去重状态
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
