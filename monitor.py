@@ -93,6 +93,8 @@ WATCH_TIME_RANGE = ["12:00", "18:00"]
 
 # --- 监控配置 ---
 CHECK_INTERVAL = 60           # 检查间隔(秒), 建议不少于30
+# --- 密集模式(临近开票窗口用, 进程内复用会话, 30秒一轮) ---
+FAST_INTERVAL = 30            # 密集模式检查间隔(秒)
 MAX_SCROLL_PAGES = 30         # 影院列表最大滚动页数(每页10家)
 PAGE_SIZE = 10                # 影院列表每页数量
 REQUEST_TIMEOUT = 15          # 单次请求超时(秒)
@@ -997,7 +999,13 @@ def validate_config() -> bool:
 
 
 def run_monitor(once: bool = False, interval: int = CHECK_INTERVAL,
-                showid_override: Optional[str] = None):
+                showid_override: Optional[str] = None, fast: bool = False,
+                fast_rounds: int = 8):
+    """fast=True: 密集模式, 进程内复用会话每30秒一轮, 命中推送后退出.
+
+    用于 GitHub Actions: cron 每5分钟触发一次 job, 每次 job 内密集跑
+    fast_rounds 轮(默认8轮 × 30秒 = 4分钟), 把 30 秒粒度覆盖到整个窗口.
+    """
     global SHOWID
     if not validate_config():
         return
@@ -1015,7 +1023,11 @@ def run_monitor(once: bool = False, interval: int = CHECK_INTERVAL,
         logger.info(f"  重点时段: {WATCH_TIME_RANGE[0]}–{WATCH_TIME_RANGE[1]} (命中发强提醒)")
     if not SHOWID:
         logger.info(f"  showid:  未配置, 将按关键词「{MOVIE_NAME_KEYWORD}」自动发现")
-    logger.info(f"  间隔:   {interval}秒")
+    if fast:
+        interval = FAST_INTERVAL
+        logger.info(f"  ⚡ 密集模式: 每 {interval} 秒一轮, 最多 {fast_rounds} 轮, 命中即退出")
+    else:
+        logger.info(f"  间隔:   {interval}秒")
     logger.info(f"  数据源: Playwright 手机端(与APP放票一致)")
     logger.info(f"  通知:   {NOTIFY_METHOD}")
     logger.info("=" * 50)
@@ -1088,6 +1100,10 @@ def run_monitor(once: bool = False, interval: int = CHECK_INTERVAL,
                             notified.update(keys)
                             save_notified(sorted(notified))
                             logger.info(f"已记录通知状态: {keys}")
+                            # 密集模式: 目标已推送成功, 立即结束(票已到手/任务完成)
+                            if fast and (hit_on_sale or hit_scheduled):
+                                logger.info("⚡ 密集模式: 目标场次已通知, 本轮任务完成, 退出")
+                                break
                         else:
                             logger.error("通知发送失败, 将在下次检查时重试")
                 elif status == "not_released":
@@ -1103,6 +1119,10 @@ def run_monitor(once: bool = False, interval: int = CHECK_INTERVAL,
 
             if once:
                 logger.info("--once 模式: 只检查一次, 退出")
+                break
+
+            if fast and check_count >= fast_rounds:
+                logger.info(f"⚡ 密集模式: 已完成 {fast_rounds} 轮, 本轮 job 结束")
                 break
 
             logger.info(f"等待 {interval} 秒后再次检查...")
@@ -1122,6 +1142,8 @@ def main():
     parser.add_argument("--debug", action="store_true", help="打印调试日志并保存原始响应")
     parser.add_argument("--interval", type=int, default=None, help="覆盖检查间隔(秒)")
     parser.add_argument("--showid", default=None, help="指定电影 showid (跳过自动发现)")
+    parser.add_argument("--fast", action="store_true", help="密集模式: 复用会话每30秒查一轮, 命中退出(Actions用)")
+    parser.add_argument("--fast-rounds", type=int, default=8, help="密集模式最多检查轮数(默认8轮≈4分钟)")
     args = parser.parse_args()
 
     if args.debug:
@@ -1141,6 +1163,8 @@ def main():
         once=args.once,
         interval=args.interval or CHECK_INTERVAL,
         showid_override=args.showid,
+        fast=args.fast,
+        fast_rounds=args.fast_rounds,
     )
 
 
