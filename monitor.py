@@ -820,7 +820,7 @@ class WeChatNotifier:
             return False
         try:
             resp = requests.post(
-                "http://www.pushplus.plus/send",
+                "https://www.pushplus.plus/send",
                 json={
                     "token": PUSHPLUS_TOKEN,
                     "title": title,
@@ -833,7 +833,7 @@ class WeChatNotifier:
             if data.get("code") == 200:
                 logger.info("PushPlus通知发送成功")
                 return True
-            logger.error(f"PushPlus通知失败: {data}")
+            logger.error("PushPlus通知失败 (code=%s)", data.get("code"))
             return False
         except Exception as e:
             logger.error(f"PushPlus通知异常: {e}")
