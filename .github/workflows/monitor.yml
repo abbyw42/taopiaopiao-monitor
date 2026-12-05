@@ -1,0 +1,68 @@
+name: 淘票票开票监控（云端）
+
+# 触发方式:
+#   1. schedule: 每 5 分钟自动检查一次 (GitHub Actions cron 使用 UTC, */5 表示每5分钟)
+#   2. workflow_dispatch: 在 Actions 页面手动点 "Run workflow" 立即测试一次
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+# 需要写权限, 用于把 notified_dates.json (去重状态) 提交回仓库, 保证跨次运行不重复通知
+permissions:
+  contents: write
+
+# 同一时刻只允许一个检查任务; 正在跑的不取消, 避免漏检
+concurrency:
+  group: tpp-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout 仓库
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 缓存 Chromium 浏览器二进制, 避免每次重新下载 (~150MB)
+      - name: 缓存 Playwright Chromium
+        uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-v1
+
+      - name: 安装 Chromium
+        run: python -m playwright install chromium --with-deps
+
+      - name: 执行一次开票检查
+        env:
+          # token 通过 GitHub Secrets 注入, 仓库内无明文
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          TZ: Asia/Shanghai
+        run: python monitor.py --once
+
+      # 命中后 notify 状态会更新, 提交回仓库供下次运行读取 (防止重复打扰)
+      - name: 持久化去重状态
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add notified_dates.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update notified state [skip ci]"
+            git push
+          else
+            echo "状态无变化, 无需提交"
+          fi
